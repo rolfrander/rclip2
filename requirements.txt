@@ -1,0 +1,4 @@
+numpy == 2.4.0
+tqdm == 4.68.2
+huggingface-hub == 1.19.0
+ftfy == 6.3.1
