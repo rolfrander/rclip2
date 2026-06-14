@@ -4,12 +4,11 @@ import huggingface_hub as hf
 from huggingface_hub.hf_api import HfApi
 from tqdm import tqdm
 from typing import List
-
-from rclip2.config import get_config
+from pathlib import Path
+from rclip2.config import Config
 
 logging.getLogger("huggingface_hub").setLevel(logging.WARNING)
 
-HF_REPO_ID = "yurijmikhalevich/rclip-models"
 MODEL_SUBDIR = "ViT-B-32-256-datacomp_s34b_b86k"
 VISUAL_ONNX = "visual.onnx"
 TEXTUAL_ONNX = "textual.onnx"
@@ -40,80 +39,154 @@ class AggregatedProgressBar(tqdm):
             self.shared_bar.update(n)
         return updated
 
-class Downloader():
-    def __init__(self, relative_location: str, subdir: str = MODEL_SUBDIR, add_wildcard: bool = False):
+#######################################################################
+#### HF-interface
+#######################################################################
+
+class HfRepo():
+    """encapsulates state about the huggingface-repo and methods for downloading files or models"""
+    def __init__(self, repo_id: str, local_dir: Path):
+        # the hf-downloader don't need a local dir, but our own logic for "do we need to download" does
+        self._repo_id = repo_id
+        self._repo_info = HfApi().model_info(repo_id, files_metadata=True)
+        self._size_by_file = {repo_file.rfilename: repo_file.size or 0 for repo_file in (self._repo_info.siblings or [])}
+        self._cache_dir = None
+        self._local_dir = local_dir
+
+    def total_file_size(self, path_prefix: str):
+        return sum(size for path, size in self._size_by_file.items() if path.startswith(path_prefix))
+
+    def set_cache_dir(self, d: Path):
+        self._cache_dir = d
+
+    def set_local_dir(self, d: Path):
+        self._local_dir = d
+
+    def local_path(self, location: str) -> str:
+        return os.path.join(self._local_dir, location)
+
+    def needs_download(self, location) -> bool:
+        # the HF-downloader does this automatically, but checking manually means that we don't even
+        # need to show the progress bar
+        
+        # download_snapshot creates a directory, download_model creates a file, let's check both
+        # this might fail, but the entire check might also fail if the previous download was interrupted
+        # so as a heuristic, this is probably good enough. If there is trouble, the user needs to clean 
+        # up manually, or we could add --force-download which should also be passed to hf-downloader
+        
+        expected_path = self.local_path(location)
+        if os.path.isfile(expected_path) or os.path.isdir(expected_path):
+            return False
+        return True
+
+    def download_snapshot(self, pattern: str, tqdm_class: type | None = None) -> str:
+        return hf.snapshot_download(
+            repo_id        = self._repo_id, 
+            allow_patterns = pattern,
+            cache_dir      = self._cache_dir,
+            local_dir      = self._local_dir,
+            tqdm_class     = tqdm_class)
+
+    def download_model(self, location: str, tqdm_class: type | None = None) -> str:
+        return hf.hf_hub_download(
+            repo_id    = self._repo_id,
+            filename   = location,
+            cache_dir  = self._cache_dir,
+            local_dir  = self._local_dir,
+            tqdm_class = tqdm_class)
+
+class HfDownloader():
+    """encapsulates a single download from hf, subclasses for different types of downloads because the parameters differs"""
+    def __init__(self, repo: HfRepo, relative_location: str, subdir: str = MODEL_SUBDIR, add_wildcard: bool = False):
+        self.repo = repo
         self.location = f"{subdir}/{relative_location}"
         if add_wildcard:
             # not sure if this is needed, but this matches the original code. Used in download_all
             self.location += "/"
         self.add_wildcard = add_wildcard
-        self.cfg = get_config()
+
+    def needs_download(self):
+        return self.repo.needs_download(self.location)
+
+    def size(self):
+        return self.repo.total_file_size(self.location)
 
     def download(self, tqdm_class: type | None = None) -> str:
-        raise NotImplementedError("please use a subclass")
+        raise NotImplementedError()
 
-class SnapshotDownloader(Downloader):
+class SnapshotDownloader(HfDownloader):
     def download(self, tqdm_class: type | None = None) -> str:
-        pattern = self.location
-        if self.add_wildcard:
-            pattern += "**"
-        root = hf.snapshot_download(
-            repo_id        = HF_REPO_ID, 
-            allow_patterns = pattern,
-            cache_dir      = self.cfg.cache_dir,
-            local_dir      = self.cfg.data_dir,
-            tqdm_class     = tqdm_class)
-        return os.path.join(root, MODEL_SUBDIR, self.location)
+        if self.repo.needs_download(self.location):
+            pattern = self.location
+            if self.add_wildcard:
+                pattern += "**"
+            root = self.repo.download_snapshot(pattern, tqdm_class)
+            return os.path.join(root, MODEL_SUBDIR, self.location)
+        else:
+            return self.repo.local_path(self.location)
 
-class HfhubDownloader(Downloader):
+class HfhubDownloader(HfDownloader):
     def download(self, tqdm_class: type | None = None) -> str:
-        root = hf.hf_hub_download(
-            repo_id    = HF_REPO_ID,
-            filename   = self.location,
-            cache_dir  = self.cfg.cache_dir,
-            local_dir  = self.cfg.data_dir,
-            tqdm_class = tqdm_class)
-        return os.path.join(root, MODEL_SUBDIR, self.location)
+        if self.repo.needs_download(self.location):
+            root = self.repo.download_model(self.location, tqdm_class)
+            return os.path.join(root, MODEL_SUBDIR, self.location)
+        else:
+            return self.repo.local_path(self.location)
+        
 
-def get_visual_query_model() -> str:
-    return SnapshotDownloader(VISUAL_ONNX).download()
+#######################################################################
+#### Main interface to this module
+#######################################################################
 
-def get_text_model(tqdm_class: type) -> str:
-    return SnapshotDownloader(TEXTUAL_ONNX).download()
+class ModelDownloader():
+    """handling all your download needs. This is the only class from this module you need to use. Initialize
+    it with a Config-object from rclip2.config."""
 
-def get_vocab(tqdm_class: type) -> str:
-    return HfhubDownloader(TOKENIZER_VOCAB, subdir=TOKENIZER_SUBDIR).download()
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.hf_repo = HfRepo(self.cfg.hf_repo_id, self.cfg.data_dir)
 
-# todo must also be compiled, but not here
-def get_visual_index_model(tqdm_class: type) -> str:
-    return SnapshotDownloader(VISUAL_COREML, add_wildcard=True).download()
+    def get_visual_query_model(self) -> str:
+        return SnapshotDownloader(self.hf_repo, VISUAL_ONNX).download()
 
-# this is not needed, but it is nice to give a common progress bar for all downloads
-def download_all():
-    downloads: List[Downloader] = []
-    downloads.append(SnapshotDownloader(VISUAL_ONNX))
-    downloads.append(SnapshotDownloader(TEXTUAL_ONNX))
-    downloads.append(HfhubDownloader(TOKENIZER_VOCAB, subdir=TOKENIZER_SUBDIR))
-    if get_config().use_coreml_for_index:
-        downloads.append(SnapshotDownloader(VISUAL_COREML, add_wildcard=True))
+    def get_text_model(self, tqdm_class: type | None = None) -> str:
+        return SnapshotDownloader(self.hf_repo, TEXTUAL_ONNX).download()
 
-    repo_info = HfApi().model_info(HF_REPO_ID, files_metadata=True)
-    size_by_file = {repo_file.rfilename: repo_file.size or 0 for repo_file in (repo_info.siblings or [])}
-    selected_prefixes = [dl.location for dl in downloads]
-    total_bytes = sum(
-        size for path, size in size_by_file.items() if any(path.startswith(prefix) for prefix in selected_prefixes)
-    )
+    def get_vocab(self, tqdm_class: type | None = None) -> str:
+        return HfhubDownloader(self.hf_repo, TOKENIZER_VOCAB, subdir=TOKENIZER_SUBDIR).download()
 
-    with tqdm(total=total_bytes, desc="Downloading model", unit="B", unit_scale=True) as shared_bar:
-        shared_bar.set_description("Downloading the model")
-        try:
-            AggregatedProgressBar.shared_bar = shared_bar
-            for dl in downloads:
-                dl.download(AggregatedProgressBar)
-        finally:
-            AggregatedProgressBar.shared_bar = None
+    # todo must also be compiled, but not here
+    def get_visual_index_model(self, tqdm_class: type | None = None) -> str:
+        return SnapshotDownloader(self.hf_repo, VISUAL_COREML, add_wildcard=True).download()
+
+    # this is not needed, but it is nice to give a common progress bar for all downloads
+    def download_all(self):
+        downloads: List[HfDownloader] = []
+        downloads.append(SnapshotDownloader(self.hf_repo, VISUAL_ONNX))
+        downloads.append(SnapshotDownloader(self.hf_repo, TEXTUAL_ONNX))
+        downloads.append(HfhubDownloader(self.hf_repo, TOKENIZER_VOCAB, subdir=TOKENIZER_SUBDIR))
+        if self.cfg.use_coreml_for_index:
+            downloads.append(SnapshotDownloader(self.hf_repo, VISUAL_COREML, add_wildcard=True))
+
+        downloads = [d for d in downloads if d.needs_download()]
+
+        if len(downloads) == 0:
+            return
+
+        total_bytes = sum(b.size() for b in downloads)
+
+        # todo: new feature: download in parallell
+        with tqdm(total=total_bytes, desc="Downloading model", unit="B", unit_scale=True) as shared_bar:
+            shared_bar.set_description("Downloading the model")
+            try:
+                AggregatedProgressBar.shared_bar = shared_bar
+                for dl in downloads:
+                    dl.download(AggregatedProgressBar)
+            finally:
+                AggregatedProgressBar.shared_bar = None
 
 if __name__ == "__main__":
     from rclip2.config import init_config
-    init_config(None)
-    download_all()
+    d = ModelDownloader(init_config(None))
+    d.download_all()
+    print(d.get_text_model())

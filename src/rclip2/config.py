@@ -8,6 +8,7 @@ from dataclasses import dataclass
 _config = None
 
 USE_ONNX_RUNTIME_ON_MACOS_ENV_VAR = "RCLIP_USE_ONNX_ON_MACOS"
+HF_REPO_ID = "yurijmikhalevich/rclip-models"
 
 @dataclass(frozen=True)
 class Config:
@@ -15,6 +16,7 @@ class Config:
     cache_dir: Path
     force_reindex: bool = False
     use_coreml_for_index: bool = False
+    hf_repo_id: str = HF_REPO_ID
 
 def default_datadir():
     home = Path.home()
