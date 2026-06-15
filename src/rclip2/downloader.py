@@ -95,6 +95,10 @@ class HfRepo():
             local_dir  = self._local_dir,
             tqdm_class = tqdm_class)
 
+#######################################################################
+#### Class encapsulating each download
+#######################################################################
+
 class HfDownloader():
     """encapsulates a single download from hf, subclasses for different types of downloads because the parameters differs"""
     def __init__(self, repo: HfRepo, relative_location: str, subdir: str = MODEL_SUBDIR, add_wildcard: bool = False):
@@ -146,18 +150,18 @@ class ModelDownloader():
         self.cfg = cfg
         self.hf_repo = HfRepo(self.cfg.hf_repo_id, self.cfg.data_dir)
 
-    def get_visual_query_model(self) -> str:
-        return SnapshotDownloader(self.hf_repo, VISUAL_ONNX).download()
+    def visual_onnx_downloader(self) -> HfDownloader:
+        return SnapshotDownloader(self.hf_repo, VISUAL_ONNX)
 
-    def get_text_model(self, tqdm_class: type | None = None) -> str:
-        return SnapshotDownloader(self.hf_repo, TEXTUAL_ONNX).download()
+    def text_model_downloader(self) -> HfDownloader:
+        return SnapshotDownloader(self.hf_repo, TEXTUAL_ONNX)
 
-    def get_vocab(self, tqdm_class: type | None = None) -> str:
-        return HfhubDownloader(self.hf_repo, TOKENIZER_VOCAB, subdir=TOKENIZER_SUBDIR).download()
+    def vocab_downloader(self) -> HfDownloader:
+        return HfhubDownloader(self.hf_repo, TOKENIZER_VOCAB, subdir=TOKENIZER_SUBDIR)
 
     # todo must also be compiled, but not here
-    def get_visual_index_model(self, tqdm_class: type | None = None) -> str:
-        return SnapshotDownloader(self.hf_repo, VISUAL_COREML, add_wildcard=True).download()
+    def visual_index_model_downloader(self) -> HfDownloader:
+        return SnapshotDownloader(self.hf_repo, VISUAL_COREML, add_wildcard=True)
 
     # this is not needed, but it is nice to give a common progress bar for all downloads
     def download_all(self):
@@ -165,6 +169,8 @@ class ModelDownloader():
         downloads.append(SnapshotDownloader(self.hf_repo, VISUAL_ONNX))
         downloads.append(SnapshotDownloader(self.hf_repo, TEXTUAL_ONNX))
         downloads.append(HfhubDownloader(self.hf_repo, TOKENIZER_VOCAB, subdir=TOKENIZER_SUBDIR))
+        # maybe remove this, the test fo use_coreml does not belong in the downloader
+        # maybe download_all should be moved altogether_
         if self.cfg.use_coreml_for_index:
             downloads.append(SnapshotDownloader(self.hf_repo, VISUAL_COREML, add_wildcard=True))
 
@@ -189,4 +195,4 @@ if __name__ == "__main__":
     from rclip2.config import init_config
     d = ModelDownloader(init_config(None))
     d.download_all()
-    print(d.get_text_model())
+    print(d.text_model_downloader().download())
