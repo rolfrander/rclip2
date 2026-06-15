@@ -6,6 +6,8 @@ but re-written in a more object-oriented design for easier scalability to larger
 
 If you want the tool to index and search your own photo-library, you should really use the original. If you want to build on this code to make your own tools, my version might be easier to extend or re-use.
 
+## important
+
 This is a work in progress and not debugged!
 
 The indexing seems to work, but it has not really been tested. No other features implemented yet.
