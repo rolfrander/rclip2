@@ -36,3 +36,31 @@ graph TD
     model --> downloader
     model --> onlyxloader
 ```
+This is a work in progress and not debugged!
+
+The indexing seems to work, but it has not really been tested. No other features implemented yet.
+
+The point of this excercise was to get better use of many cores, but it turns out that due to the "global interpreter lock" in python, this doesn't really work: I need to compile a custom python to disable the lock, or move to multiprocessing.
+
+## system design
+
+modules and dependencies:
+
+```mermaid
+
+graph TD
+    main --> indexer
+    main --> search
+    main --> visual
+    main --> config
+    main --> db
+
+    indexer --> model
+    indexer --> image
+
+    search --> image
+    search --> model
+
+    model --> downloader
+    model --> onlyxloader
+```
