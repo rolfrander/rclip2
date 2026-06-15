@@ -5,7 +5,7 @@ import html
 import os
 
 import ftfy
-import regex as re
+import re
 from typing import List
 
 # todo load separately
