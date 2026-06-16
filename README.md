@@ -57,6 +57,56 @@ The idea was to balance the number of threads in each pool so that the output of
 
 However, this doesn't work with python, because python isn't really able to run multiple threads at once. It can run another thread if one threads is waiting for IO, but at the OS-level everything is single threaded. This was abandoned.
 
+## second attempt, multprocessing
+
+The python-module `multiprocessing` overcomes this limitation by enabling the program to run separate OS-processes instead of python-threads. However, this makes it difficult to use the same design: processes (by design) has no shared memory unless it is explicitly reserved using OS-calls and managed by the code, which means low-level memory management. Having separate processes with different tasks passing large chunks of data between them is difficult, error-prone and probably not efficient.
+
+The alternative approach will be to make all processes do exactly the same, and have them perform all the steps working on images: loading, preprocessing, feature extraction.
+
+This will be coordinated by the controlling process which will do directory listing at the start and database updates at the end. The database updates could be done distributed as well, but SQLite doesn't really scale well across processes, even though it is supported. This is due to the architecture of SQLite, there is no central scheduling of requests, so you end up with lock contention.
+
+This means that the revised design is something like this:
+
+```mermaid
+
+graph LR
+  DirectoryLister --> ListingQueue
+  ListingQueue --> ImageLoader-1
+  ListingQueue --> ImageLoader-2
+  ListingQueue --> ImageLoader-3
+  ListingQueue --> ImageLoader-n
+
+  subgraph process-1
+    ImageLoader-1 --> Preprocessor-1
+    Preprocessor-1 --> FeatureExtractor-1
+  end 
+  FeatureExtractor-1 --> FinishedQueue
+
+  subgraph process-2
+    ImageLoader-2 --> Preprocessor-2
+    Preprocessor-2 --> FeatureExtractor-2
+  end
+  FeatureExtractor-2 --> FinishedQueue
+
+  subgraph process-3
+    ImageLoader-3 --> Preprocessor-3
+    Preprocessor-3 --> FeatureExtractor-3
+  end
+  FeatureExtractor-3 --> FinishedQueue
+
+  subgraph process-n
+    ImageLoader-n --> Preprocessor-n
+    Preprocessor-n --> FeatureExtractor-n
+  end
+  FeatureExtractor-n --> FinishedQueue
+  
+  FinishedQueue --> Database
+```
+
+The image-loader will be run in a separate thread, to enable python to do computations while waiting for IO (simple performance tests show that it is able to load approx 300 raw images from disk per second, but the rest is limited to 5-10 images per second in a single-threaded application). 
+
+The `multiprocessing` package has a [`Queue`](https://docs.python.org/3/library/multiprocessing.html#multiprocessing.Queue) that works between processes.
+
 ## system design
 
 modules and dependencies:
